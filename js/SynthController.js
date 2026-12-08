@@ -1,100 +1,114 @@
 export class SynthController {
     constructor(audioEngine, timingSystem, loopManager, options = {}) {
+        if (!audioEngine || !timingSystem || !loopManager) {
+            throw new Error(
+                "AudioEngine, TimingSystem and LoopManager are required"
+            );
+        }
+
         this.audioEngine = audioEngine;
         this.timingSystem = timingSystem;
         this.loopManager = loopManager;
 
-        // Настройки синтезатора
         this.instrument = options.instrument ?? "piano";
         this.startingNote = options.startingNote ?? "C4";
-        this.volume = 0.8;
+        this.volume = options.volume ?? 0.8;
 
-        // Аккорды: ID жеста левой руки -> интервалы
+        // ID жеста левой руки -> интервалы аккорда.
         this.chordMap = options.chordMap ?? {
-            5: [0, 4, 7] // C major
+            5: [0, 4, 7]
         };
 
-        // Обращения: ID жеста правой руки -> номер обращения
+        // ID жеста правой руки -> обращение аккорда.
         this.inversionMap = options.inversionMap ?? {
             1: 0,
             2: 1,
             3: 2
         };
 
-        // Текущее состояние
         this.currentChord = null;
         this.currentInversion = 0;
 
-        // Последние обработанные жесты
-        this.lastLeftGestureId = null;
-        this.lastRightGestureId = null;
+        this.lastLeftGestureId = undefined;
+        this.lastRightGestureId = undefined;
 
         this.isPlaying = false;
+
+        this.setVolume(this.volume);
+        this.setStartingNote(this.startingNote);
+        this.setChordMap(this.chordMap);
+        this.setInversionMap(this.inversionMap);
     }
 
-    // Обработка данных от Gesture Recognition
     handleGesture(data) {
         if (!data) {
             return;
         }
 
-        const {
-            leftGestureId,
-            rightGestureId,
-            volume
-        } = data;
+        // Поддерживаем оба варианта названий полей,
+        // чтобы не ломать интеграцию со старым кодом.
+        const leftGestureId =
+            data.leftHandGestureId !== undefined
+                ? data.leftHandGestureId
+                : data.leftGestureId;
 
-        // Обновляем громкость
-        if (volume !== undefined && volume !== null) {
-            this.setVolume(volume);
+        const rightGestureId =
+            data.rightHandGestureId !== undefined
+                ? data.rightHandGestureId
+                : data.rightGestureId;
+
+        if (data.volume !== undefined && data.volume !== null) {
+            this.setVolume(data.volume);
         }
 
         let chordChanged = false;
 
-        // Проверяем изменение жеста левой руки
-        if (leftGestureId !== this.lastLeftGestureId) {
+        if (leftGestureId !== undefined &&
+            leftGestureId !== this.lastLeftGestureId) {
             this.lastLeftGestureId = leftGestureId;
 
             if (leftGestureId === null) {
                 this.currentChord = null;
                 this.stopChord();
-                return;
-            }
-
-            const chord = this.chordMap[leftGestureId];
-
-            if (chord) {
-                this.currentChord = chord;
+            } else if (this.chordMap[leftGestureId]) {
+                this.currentChord = [...this.chordMap[leftGestureId]];
                 chordChanged = true;
+            } else {
+                // Неизвестный жест не должен оставлять старый аккорд.
+                this.currentChord = null;
+                this.stopChord();
             }
         }
 
-        // Проверяем изменение жеста правой руки
-        if (rightGestureId !== this.lastRightGestureId) {
+        if (rightGestureId !== undefined &&
+            rightGestureId !== this.lastRightGestureId) {
             this.lastRightGestureId = rightGestureId;
 
             if (rightGestureId === null) {
+                if (this.currentInversion !== 0) {
+                    chordChanged = true;
+                }
+
                 this.currentInversion = 0;
             } else {
                 const inversion = this.inversionMap[rightGestureId];
 
-                if (inversion !== undefined) {
+                if (inversion !== undefined &&
+                    inversion !== this.currentInversion) {
                     this.currentInversion = inversion;
                     chordChanged = true;
                 }
             }
         }
 
-        // Планируем новый аккорд только при изменении жеста
         if (chordChanged && this.currentChord) {
             this.scheduleCurrentChord();
         }
     }
 
-    // Планирование воспроизведения текущего аккорда
     scheduleCurrentChord() {
         if (!this.currentChord) {
-            return;
+            return null;
         }
 
         const notes = this.createChordNotes(
@@ -102,39 +116,73 @@ export class SynthController {
             this.currentInversion
         );
 
-        // Получаем время ближайшей следующей доли
+        // Аккорд ставится на ближайшую следующую долю.
         const time = this.timingSystem.getNextBeatTime();
 
         const event = {
-            notes,
+            notes: notes,
             instrument: this.instrument,
             volume: this.volume,
-            time
+            time: time
         };
 
-        // Передаём команду в Audio Engine
         this.audioEngine.scheduleChord(notes, {
-            time,
+            time: time,
             instrument: this.instrument,
             volume: this.volume
         });
 
-        // Передаём событие в Loop Manager
-        this.loopManager.recordEvent("synth", event);
+        // LoopManager сохраняет время относительно начала цикла.
+        if (typeof this.loopManager.recordEvent === "function") {
+            this.loopManager.recordEvent("synth", event);
+        } else {
+            this.loopManager.addEvent("synth", event);
+        }
+
+        this.isPlaying = true;
+
+        return event;
+    }
+
+    // Вызывается, когда LoopManager вернул событие Synth Loop.
+    playRecordedEvent(loopEvent) {
+        if (!loopEvent) {
+            return;
+        }
+
+        const event = loopEvent.event ?? loopEvent;
+        const time = loopEvent.time ?? event.time;
+
+        if (!event.notes || !Number.isFinite(time)) {
+            return;
+        }
+
+        this.audioEngine.scheduleChord(event.notes, {
+            time: time,
+            instrument: event.instrument ?? this.instrument,
+            volume: event.volume ?? this.volume
+        });
 
         this.isPlaying = true;
     }
 
-    // Создание нот аккорда с учётом обращения
     createChordNotes(intervals, inversion) {
+        if (!Array.isArray(intervals) || intervals.length === 0) {
+            throw new Error("Chord must contain at least one interval");
+        }
+
         const rootMidi = this.noteToMidi(this.startingNote);
+        const notes = intervals.map(interval => {
+            if (!Number.isFinite(interval)) {
+                throw new Error("Chord intervals must be numbers");
+            }
 
-        const notes = intervals.map(
-            interval => rootMidi + interval
-        );
+            return rootMidi + interval;
+        });
 
-        // Переносим нижние ноты на октаву вверх
-        for (let i = 0; i < inversion; i++) {
+        const turns = inversion % notes.length;
+
+        for (let i = 0; i < turns; i++) {
             const note = notes.shift();
             notes.push(note + 12);
         }
@@ -142,8 +190,11 @@ export class SynthController {
         return notes.map(note => this.midiToNote(note));
     }
 
-    // Преобразование названия ноты в MIDI-номер
     noteToMidi(note) {
+        if (typeof note !== "string") {
+            throw new Error("Note must be a string");
+        }
+
         const match = note.match(/^([A-G])(#|b)?(-?\d+)$/);
 
         if (!match) {
@@ -169,52 +220,87 @@ export class SynthController {
             noteValues[match[1]] + accidental;
     }
 
-    // Преобразование MIDI-номера в название ноты
     midiToNote(midi) {
+        if (!Number.isInteger(midi)) {
+            throw new Error("MIDI note must be an integer");
+        }
+
         const noteNames = [
             "C", "C#", "D", "D#", "E", "F",
             "F#", "G", "G#", "A", "A#", "B"
         ];
 
-        const noteName = noteNames[midi % 12];
+        const noteIndex = ((midi % 12) + 12) % 12;
+        const noteName = noteNames[noteIndex];
         const octave = Math.floor(midi / 12) - 1;
 
         return noteName + octave;
     }
 
-    // Изменение громкости
     setVolume(volume) {
+        if (!Number.isFinite(volume)) {
+            throw new RangeError("Volume must be a number");
+        }
+
         this.volume = Math.max(0, Math.min(1, volume));
     }
 
-    // Остановка звучания
     stopChord() {
         if (!this.isPlaying) {
             return;
         }
 
-        this.audioEngine.stopChord();
+        if (typeof this.audioEngine.stopChord === "function") {
+            this.audioEngine.stopChord();
+        }
+
         this.isPlaying = false;
     }
 
-    // Изменение инструмента
     setInstrument(instrument) {
+        if (typeof instrument !== "string" || instrument.length === 0) {
+            throw new Error("Instrument name must be a non-empty string");
+        }
+
         this.instrument = instrument;
     }
 
-    // Изменение начальной ноты
     setStartingNote(note) {
         this.noteToMidi(note);
         this.startingNote = note;
     }
 
-    // Изменение карты аккордов
     setChordMap(chordMap) {
-        this.chordMap = chordMap;
+        if (!chordMap || typeof chordMap !== "object") {
+            throw new Error("Chord map must be an object");
+        }
+
+        for (const intervals of Object.values(chordMap)) {
+            if (!Array.isArray(intervals) ||
+                intervals.length === 0 ||
+                !intervals.every(Number.isFinite)) {
+                throw new Error("Every chord must have numeric intervals");
+            }
+        }
+
+        this.chordMap = {};
+
+        for (const [gestureId, intervals] of Object.entries(chordMap)) {
+            this.chordMap[gestureId] = [...intervals];
+        }
     }
 
-    // Изменение карты обращений
     setInversionMap(inversionMap) {
-        this.inversionMap = inversionMap;
+        if (!inversionMap || typeof inversionMap !== "object") {
+            throw new Error("Inversion map must be an object");
+        }
+
+        for (const inversion of Object.values(inversionMap)) {
+            if (!Number.isInteger(inversion) || inversion < 0) {
+                throw new Error("Inversions must be non-negative integers");
+            }
+        }
+
+        this.inversionMap = { ...inversionMap };
     }
 }

@@ -1,7 +1,16 @@
 export class LoopManager {
-    constructor(timingSystem) {
+    constructor(timingSystem, options = {}) {
+        if (!timingSystem || !timingSystem.audioContext) {
+            throw new Error("A valid TimingSystem is required");
+        }
+
         this.timingSystem = timingSystem;
         this.audioContext = timingSystem.audioContext;
+        this.lookAhead = options.lookAhead ?? 0.1;
+
+        if (!Number.isFinite(this.lookAhead) || this.lookAhead < 0) {
+            throw new RangeError("lookAhead must be 0 or greater");
+        }
 
         this.loops = {
             synth: this.createLoop(),
@@ -15,85 +24,120 @@ export class LoopManager {
             bars: 4,
             recording: false,
             playing: false,
-            startTime: 0,
+            recordingStartTime: 0,
+            recordingEndTime: 0,
             playbackStartTime: 0,
             nextEvent: 0
         };
     }
 
-    startRecording(type, bars) {
+    getLoop(type) {
         const loop = this.loops[type];
 
         if (!loop) {
-            return;
+            throw new Error("Unknown loop type: " + type);
         }
+
+        return loop;
+    }
+
+    startRecording(type, bars = 4) {
+        const loop = this.getLoop(type);
+        const duration = this.timingSystem.getLoopDuration(bars);
 
         loop.events = [];
         loop.bars = bars;
-        loop.startTime = this.audioContext.currentTime;
+        loop.recordingStartTime = this.timingSystem.getNextBarTime();
+        loop.recordingEndTime =
+            loop.recordingStartTime + duration;
         loop.recording = true;
+
+        return loop.recordingStartTime;
     }
 
-    // Добавляем музыкальное событие в цикл
     addEvent(type, event) {
-        const loop = this.loops[type];
+        const loop = this.getLoop(type);
 
-        if (!loop || !loop.recording) {
-            return;
+        if (!loop.recording || !event) {
+            return false;
         }
 
-        const time = this.audioContext.currentTime - loop.startTime;
-        const loopDuration = this.timingSystem.getLoopDuration(loop.bars);
+        const eventTime = Number.isFinite(event.time)
+            ? event.time
+            : this.audioContext.currentTime;
 
-        if (time >= loopDuration) {
-            return;
+        if (eventTime < loop.recordingStartTime ||
+            eventTime >= loop.recordingEndTime) {
+            return false;
         }
+
+        const relativeTime = eventTime - loop.recordingStartTime;
 
         loop.events.push({
             ...event,
-            time: time
+            time: relativeTime
         });
+
+        return true;
+    }
+
+    // Alias для SynthController и других контроллеров.
+    recordEvent(type, event) {
+        return this.addEvent(type, event);
     }
 
     stopRecording(type) {
-        const loop = this.loops[type];
+        const loop = this.getLoop(type);
 
-        if (!loop) {
+        if (!loop.recording) {
             return;
         }
 
         loop.recording = false;
-
-        loop.events.sort((a, b) => a.time - b.time);
+        loop.events.sort((first, second) => first.time - second.time);
     }
 
     startPlayback(type) {
-        const loop = this.loops[type];
+        const loop = this.getLoop(type);
 
-        if (!loop || loop.events.length === 0) {
-            return;
+        if (loop.recording || loop.events.length === 0) {
+            return false;
         }
 
-        loop.playbackStartTime = this.audioContext.currentTime;
+        loop.playbackStartTime = this.timingSystem.getNextBarTime();
         loop.nextEvent = 0;
         loop.playing = true;
+
+        return loop.playbackStartTime;
     }
 
     stopPlayback(type) {
-        const loop = this.loops[type];
-
-        if (!loop) {
-            return;
-        }
-
+        const loop = this.getLoop(type);
         loop.playing = false;
+        loop.nextEvent = 0;
+    }
+
+    stopAll() {
+        for (const type of Object.keys(this.loops)) {
+            const loop = this.loops[type];
+            loop.recording = false;
+            loop.playing = false;
+            loop.nextEvent = 0;
+        }
     }
 
     update() {
         const eventsToPlay = [];
+        const currentTime = this.audioContext.currentTime;
+        const scheduleUntil = currentTime + this.lookAhead;
 
-        for (const type in this.loops) {
+        for (const type of Object.keys(this.loops)) {
             const loop = this.loops[type];
+
+            // Автоматически завершаем запись после заданного числа тактов.
+            if (loop.recording && currentTime >= loop.recordingEndTime) {
+                this.stopRecording(type);
+            }
 
             if (!loop.playing || loop.events.length === 0) {
                 continue;
@@ -102,21 +146,20 @@ export class LoopManager {
             const loopDuration =
                 this.timingSystem.getLoopDuration(loop.bars);
 
-            const currentTime = this.audioContext.currentTime;
+            // Защита от бесконечного цикла при некорректных данных.
+            let checkedEvents = 0;
 
-            while (loop.playing) {
+            while (loop.playing && checkedEvents < 1000) {
                 if (loop.nextEvent >= loop.events.length) {
                     loop.nextEvent = 0;
                     loop.playbackStartTime += loopDuration;
                 }
 
                 const event = loop.events[loop.nextEvent];
-
                 const eventTime =
                     loop.playbackStartTime + event.time;
 
-                // Небольшой запас для планирования звука
-                if (eventTime > currentTime + 0.1) {
+                if (eventTime > scheduleUntil) {
                     break;
                 }
 
@@ -127,20 +170,30 @@ export class LoopManager {
                 });
 
                 loop.nextEvent++;
+                checkedEvents++;
             }
         }
 
         return eventsToPlay;
     }
 
-    // Получаем записанные события
     getEvents(type) {
-        const loop = this.loops[type];
+        const loop = this.getLoop(type);
 
-        if (!loop) {
-            return [];
-        }
+        return loop.events.map(event => ({
+            ...event,
+            notes: event.notes ? [...event.notes] : event.notes
+        }));
+    }
 
-        return loop.events;
+    getLoopInfo(type) {
+        const loop = this.getLoop(type);
+
+        return {
+            bars: loop.bars,
+            eventCount: loop.events.length,
+            recording: loop.recording,
+            playing: loop.playing
+        };
     }
 }
