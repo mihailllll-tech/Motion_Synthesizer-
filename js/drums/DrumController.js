@@ -1,57 +1,83 @@
+export const DRUM_INSTRUMENTS = [
+    'kick',
+    'snare',
+    'closed_hihat',
+    'open_hihat',
+    'tom',
+    'clap'
+];
+
 export class DrumController {
-    constructor(audioEngine, timingSystem, loopManager) {
+    constructor(audioEngine, timingSystem, loopManager, options = {}) {
         this.audioEngine = audioEngine;
         this.timingSystem = timingSystem;
         this.loopManager = loopManager;
 
+        this.availableInstruments = [...DRUM_INSTRUMENTS];
         this.currentInstrument = 'kick';
-        this.availableInstruments = ['kick', 'snare', 'hihat', 'clap'];
+        this.quantize = options.quantize ?? false;
     }
 
     setInstrument(instrument) {
-        if (this.availableInstruments.includes(instrument)) {
-            this.currentInstrument = instrument;
-        } else {
+        if (!this.availableInstruments.includes(instrument)) {
             console.warn(`[DrumController] Неизвестный инструмент: ${instrument}`);
+            return false;
         }
+        this.currentInstrument = instrument;
+        return true;
     }
 
-    handleTap({ timestamp }) {
-        // Получаем позицию в ритмической сетке от модуля Богдана
-        const beatPosition = this.timingSystem?.getCurrentBeatPosition
-            ? this.timingSystem.getCurrentBeatPosition(timestamp)
-            : 0;
+    getAvailableInstruments() {
+        return [...this.availableInstruments];
+    }
+
+    setQuantize(enabled) {
+        this.quantize = Boolean(enabled);
+    }
+
+    getCurrentAudioTime() {
+        return this.timingSystem?.audioContext?.currentTime
+            ?? this.audioEngine?.audioContext?.currentTime
+            ?? performance.now() / 1000;
+    }
+
+    handleTap({ time } = {}) {
+        const rawTime = typeof time === 'number' ? time : this.getCurrentAudioTime();
+
+        // по умолчанию пишем точное время удара, но при желании можно привязать к сетке
+        const eventTime = (this.quantize && typeof this.timingSystem?.getNextBeatTime === 'function')
+            ? this.timingSystem.getNextBeatTime(rawTime)
+            : rawTime;
 
         const drumEvent = {
             instrument: this.currentInstrument,
-            beatPosition,
-            timestamp
+            time: eventTime
         };
 
-        // Проигрываем звук сразу
-        this._playSound(this.currentInstrument);
+        this._playSound(this.currentInstrument, eventTime);
 
-        // Пишем событие в лупер
-        if (this.loopManager && typeof this.loopManager.recordEvent === 'function') {
-            this.loopManager.recordEvent('drum', drumEvent);
+        // LoopManager ждет имя дорожки именно 'drums'
+        if (typeof this.loopManager?.recordEvent === 'function') {
+            this.loopManager.recordEvent('drums', drumEvent);
         }
 
         return drumEvent;
     }
 
-    // Метод для ручного теста удара с кнопки интерфейса
     triggerManualHit(instrument = this.currentInstrument) {
-        this.setInstrument(instrument);
-        return this.handleTap({ timestamp: performance.now() });
+        if (instrument !== this.currentInstrument && !this.setInstrument(instrument)) {
+            return null;
+        }
+        return this.handleTap({ time: this.getCurrentAudioTime() });
     }
 
-    _playSound(instrument) {
+    _playSound(instrument, time) {
         if (!this.audioEngine) return;
 
         if (typeof this.audioEngine.playDrum === 'function') {
-            this.audioEngine.playDrum(instrument);
+            this.audioEngine.playDrum(instrument, time);
         } else if (typeof this.audioEngine.triggerDrum === 'function') {
-            this.audioEngine.triggerDrum(instrument);
+            this.audioEngine.triggerDrum(instrument, time);
         }
     }
 }
