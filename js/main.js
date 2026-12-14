@@ -1,4 +1,3 @@
-
 import { TimingSystem } from "./TimingSystem.js";
 import { LoopManager } from "./LoopManager.js";
 import { DrumController } from "./drums/DrumController.js";
