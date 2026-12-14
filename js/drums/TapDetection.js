@@ -30,6 +30,7 @@ export class TapDetection {
         this.startSessionId = 0;
 
         this.onLevelUpdate = options.onLevelUpdate ?? null;
+        this.onTap = options.onTap ?? null;
         this.onError = options.onError ?? null;
     }
 
@@ -128,6 +129,8 @@ export class TapDetection {
     }
 
     _calculateRms() {
+        if (!this.analyser || !this.dataArray) return 0;
+
         this.analyser.getFloatTimeDomainData(this.dataArray);
         let sumSquares = 0;
         for (let i = 0; i < this.dataArray.length; i++) {
@@ -141,6 +144,11 @@ export class TapDetection {
         this.calibrationSamples.push(rms);
 
         if (nowMs - this.calibrationStartTime >= this.calibrationDurationMs) {
+            if (!this.calibrationSamples.length) {
+                this.isCalibrating = false;
+                return;
+            }
+
             const avgNoise = this.calibrationSamples.reduce((acc, val) => acc + val, 0) / this.calibrationSamples.length;
             this.noiseFloor = avgNoise;
             this.threshold = Math.max(this.minThreshold, avgNoise * this.noiseMultiplier);
@@ -149,7 +157,7 @@ export class TapDetection {
     }
 
     _detectLoop() {
-        if (!this.isRunning || !this.analyser) return;
+        if (!this.isRunning || !this.analyser || !this.dataArray) return;
 
         const nowMs = performance.now();
         const rms = this._calculateRms();
@@ -180,7 +188,10 @@ export class TapDetection {
 
                 // по ТЗ силу удара не меряем, передаем только время
                 if (typeof this.drumController?.handleTap === 'function') {
-                    this.drumController.handleTap({ time: audioTime });
+                    const event = this.drumController.handleTap({ time: audioTime });
+                    if (typeof this.onTap === 'function') {
+                        this.onTap(event);
+                    }
                 }
             }
             this.isAboveThreshold = true;
