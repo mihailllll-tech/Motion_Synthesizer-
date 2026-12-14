@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -211,11 +212,61 @@
       font-size: 12px;
     }
 
+    .diagnostics {
+      position: fixed;
+      z-index: 2;
+      top: 126px;
+      right: 16px;
+      width: 270px;
+      max-height: calc(100vh - 150px);
+      overflow-y: auto;
+      padding: 14px;
+      color: var(--text);
+      background: var(--panel);
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: 0;
+      backdrop-filter: blur(8px);
+    }
+
+    .diagnostic-section + .diagnostic-section {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(255,255,255,.18);
+    }
+
+    .diagnostic-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 8px 0;
+      font-size: 12px;
+    }
+
+    .diagnostic-row span { color: var(--muted); }
+    .diagnostic-row strong { text-align: right; }
+
+    #microphoneLevel {
+      display: block;
+      width: 100%;
+      height: 10px;
+      margin-top: 10px;
+      accent-color: var(--accent);
+    }
+
     @media (max-width: 520px) {
+      .diagnostics {
+        top: 100px;
+        right: 8px;
+        width: min(230px, calc(100vw - 16px));
+        max-height: 42vh;
+        padding: 10px;
+      }
+
       .mode-switches { top: 10px; gap: 8px; }
       .mode-card { width: 94px; height: 80px; }
       .mode-card img { width: 40px; height: 35px; }
       .mode-card span { font-size: 12px; }
+
       .side-controls {
         top: auto;
         bottom: 0;
@@ -229,7 +280,7 @@
 </head>
 
 <body data-mode="drum">
-  <video id="camera" autoplay playsinline muted hidden aria-hidden="true"></video>
+  <video id="camera" autoplay playsinline muted hidden></video>
 
   <div id="cameraFallback" role="status">
     <div>
@@ -240,27 +291,101 @@
 
   <div class="shade" aria-hidden="true"></div>
 
+  <aside class="diagnostics" aria-label="Диагностика распознавания">
+    <section class="diagnostic-section">
+      <h2 class="section-title">Распознавание жестов</h2>
+      <div class="diagnostic-row">
+        <span>Камера</span>
+        <strong id="cameraStatus">Запуск…</strong>
+      </div>
+      <div class="diagnostic-row">
+        <span>Левая рука</span>
+        <strong id="leftGesture">Ожидание</strong>
+      </div>
+      <div class="diagnostic-row">
+        <span>Правая рука</span>
+        <strong id="rightGesture">Ожидание</strong>
+      </div>
+      <div class="diagnostic-row">
+        <span>Громкость</span>
+        <strong id="gestureVolume">—</strong>
+      </div>
+      <div class="diagnostic-row">
+        <span>Аккорд</span>
+        <strong id="chordQuality">—</strong>
+      </div>
+    </section>
+
+    <section class="diagnostic-section">
+      <h2 class="section-title">Распознавание ударов</h2>
+
+      <button
+        class="action-button"
+        id="enableMicrophone"
+        type="button"
+        aria-pressed="false"
+      >
+        Включить микрофон
+      </button>
+
+      <p class="status" id="microphoneStatus" aria-live="polite">
+        Микрофон выключен
+      </p>
+
+      <progress id="microphoneLevel" max="1" value="0"></progress>
+
+      <p class="status" id="microphoneLevelText">Уровень: —</p>
+
+      <div class="diagnostic-row">
+        <span>Обнаружено ударов</span>
+        <strong id="tapCount">0</strong>
+      </div>
+
+      <div class="diagnostic-row">
+        <span>Последний инструмент</span>
+        <strong id="lastTap">—</strong>
+      </div>
+    </section>
+  </aside>
+
   <nav class="mode-switches" aria-label="Выбор режима">
-    <button class="mode-card" id="drumMode" type="button"
-            aria-pressed="true" aria-label="Выбрать ударные">
+    <button
+      class="mode-card"
+      id="drumMode"
+      type="button"
+      aria-pressed="true"
+      aria-label="Выбрать ударные"
+    >
       <img src="drums_clean.png" alt="">
       <span>Ударные</span>
     </button>
-    <button class="mode-card" id="synthMode" type="button"
-            aria-pressed="false" aria-label="Выбрать синтезатор">
+
+    <button
+      class="mode-card"
+      id="synthMode"
+      type="button"
+      aria-pressed="false"
+      aria-label="Выбрать синтезатор"
+    >
       <img src="synth_clean.png" alt="">
       <span>Синтезатор</span>
     </button>
   </nav>
 
-  <!-- Общие настройки времени используются обоими режимами и обоими циклами. -->
   <aside class="side-controls" id="drumControls" aria-label="Настройки проекта">
     <section class="section">
       <h2 class="section-title">Общий тайминг</h2>
 
       <div class="field">
         <label for="bpm">Темп (BPM)</label>
-        <input id="bpm" type="number" min="40" max="240" step="1" value="120">
+        <input
+          id="bpm"
+          type="number"
+          min="40"
+          max="240"
+          step="1"
+          value="120"
+        >
       </div>
 
       <div class="field">
@@ -289,7 +414,14 @@
 
       <div class="field">
         <label for="drumBars">Количество тактов в Drum Loop</label>
-        <input id="drumBars" type="number" min="1" max="16" step="1" value="2">
+        <input
+          id="drumBars"
+          type="number"
+          min="1"
+          max="16"
+          step="1"
+          value="2"
+        >
       </div>
 
       <div class="loop-actions">
@@ -297,7 +429,10 @@
         <button class="action-button" id="playDrums" type="button">Воспроизвести</button>
         <button class="action-button" id="stopDrums" type="button">Стоп</button>
       </div>
-      <p class="status" id="drumStatus" aria-live="polite">Drum Loop остановлен</p>
+
+      <p class="status" id="drumStatus" aria-live="polite">
+        Drum Loop остановлен
+      </p>
     </section>
 
     <section class="section" id="synthSettings" hidden>
@@ -306,12 +441,30 @@
       <div class="field">
         <label for="startNote">Первая нота</label>
         <select id="startNote">
-          <option>C4</option><option>C#4</option><option>D4</option><option>D#4</option>
-          <option>E4</option><option>F4</option><option>F#4</option><option>G4</option>
-          <option>G#4</option><option>A4</option><option>A#4</option><option>B4</option>
-          <option>C5</option><option>C#5</option><option>D5</option><option>D#5</option>
-          <option>E5</option><option>F5</option><option>F#5</option><option>G5</option>
-          <option>G#5</option><option>A5</option><option>A#5</option><option>B5</option>
+          <option>C4</option>
+          <option>C#4</option>
+          <option>D4</option>
+          <option>D#4</option>
+          <option>E4</option>
+          <option>F4</option>
+          <option>F#4</option>
+          <option>G4</option>
+          <option>G#4</option>
+          <option>A4</option>
+          <option>A#4</option>
+          <option>B4</option>
+          <option>C5</option>
+          <option>C#5</option>
+          <option>D5</option>
+          <option>D#5</option>
+          <option>E5</option>
+          <option>F5</option>
+          <option>F#5</option>
+          <option>G5</option>
+          <option>G#5</option>
+          <option>A5</option>
+          <option>A#5</option>
+          <option>B5</option>
         </select>
       </div>
 
@@ -328,7 +481,14 @@
 
       <div class="field">
         <label for="synthBars">Количество тактов в Synth Loop</label>
-        <input id="synthBars" type="number" min="1" max="16" step="1" value="4">
+        <input
+          id="synthBars"
+          type="number"
+          min="1"
+          max="16"
+          step="1"
+          value="4"
+        >
       </div>
 
       <div class="loop-actions">
@@ -336,178 +496,13 @@
         <button class="action-button" id="playSynth" type="button">Воспроизвести</button>
         <button class="action-button" id="stopSynth" type="button">Стоп</button>
       </div>
-      <p class="status" id="synthStatus" aria-live="polite">Synth Loop остановлен</p>
+
+      <p class="status" id="synthStatus" aria-live="polite">
+        Synth Loop остановлен
+      </p>
     </section>
   </aside>
 
-  <script>
-    (() => {
-      const camera = document.getElementById('camera');
-      const cameraFallback = document.getElementById('cameraFallback');
-
-      const drumModeButton = document.getElementById('drumMode');
-      const synthModeButton = document.getElementById('synthMode');
-      const drumSettings = document.getElementById('drumSettings');
-      const synthSettings = document.getElementById('synthSettings');
-
-      const bpmInput = document.getElementById('bpm');
-      const beatsPerBarInput = document.getElementById('beatsPerBar');
-      const drumInstrumentInput = document.getElementById('drumInstrument');
-      const startNoteInput = document.getElementById('startNote');
-      const synthInstrumentInput = document.getElementById('synthInstrument');
-      const drumBarsInput = document.getElementById('drumBars');
-      const synthBarsInput = document.getElementById('synthBars');
-
-      const loopState = {
-        drums: 'stopped',
-        synth: 'stopped'
-      };
-
-      function emit(name, detail = {}) {
-        // Блоки проекта могут подписаться на эти события из main.js.
-        window.dispatchEvent(new CustomEvent(name, { detail }));
-      }
-
-      function setMode(mode) {
-        const isDrum = mode === 'drum';
-        document.body.dataset.mode = mode;
-        drumModeButton.setAttribute('aria-pressed', String(isDrum));
-        synthModeButton.setAttribute('aria-pressed', String(!isDrum));
-        drumSettings.hidden = !isDrum;
-        synthSettings.hidden = isDrum;
-        emit('ui:mode-change', { mode });
-      }
-
-      drumModeButton.addEventListener('click', () => setMode('drum'));
-      synthModeButton.addEventListener('click', () => setMode('synth'));
-
-      function validInteger(input, min, max, message) {
-        const value = Number(input.value);
-        if (!Number.isInteger(value) || value < min || value > max) {
-          input.setCustomValidity(message);
-          input.reportValidity();
-          return null;
-        }
-        input.setCustomValidity('');
-        return value;
-      }
-
-      function sendTimingSettings() {
-        const bpm = validInteger(bpmInput, 40, 240, 'Введите BPM от 40 до 240');
-        if (bpm === null) return;
-
-        emit('ui:timing-change', {
-          bpm,
-          beatsPerBar: Number(beatsPerBarInput.value)
-        });
-      }
-
-      bpmInput.addEventListener('change', sendTimingSettings);
-      beatsPerBarInput.addEventListener('change', sendTimingSettings);
-
-      drumInstrumentInput.addEventListener('change', () => {
-        emit('ui:drum-settings-change', {
-          instrument: drumInstrumentInput.value
-        });
-      });
-
-      function sendSynthSettings() {
-        emit('ui:synth-settings-change', {
-          startingNote: startNoteInput.value,
-          instrument: synthInstrumentInput.value
-        });
-      }
-
-      startNoteInput.addEventListener('change', sendSynthSettings);
-      synthInstrumentInput.addEventListener('change', sendSynthSettings);
-
-      function setLoopStatus(type, state, message) {
-        loopState[type] = state;
-        const status = document.getElementById(type === 'drums' ? 'drumStatus' : 'synthStatus');
-        status.textContent = message;
-
-        const recordButton = document.getElementById(type === 'drums' ? 'recordDrums' : 'recordSynth');
-        const playButton = document.getElementById(type === 'drums' ? 'playDrums' : 'playSynth');
-
-        recordButton.classList.toggle('recording', state === 'recording');
-        playButton.classList.toggle('playing', state === 'playing');
-      }
-
-      function loopCommand(type, action) {
-        const isDrums = type === 'drums';
-        const barsInput = isDrums ? drumBarsInput : synthBarsInput;
-        const bars = validInteger(barsInput, 1, 16, 'Количество тактов должно быть от 1 до 16');
-        if (action !== 'stop' && bars === null) return;
-
-        if (action === 'record') {
-          setLoopStatus(type, 'recording', 'Ожидание начала записи…');
-        } else if (action === 'play') {
-          setLoopStatus(type, 'playing', 'Воспроизведение');
-        } else {
-          setLoopStatus(type, 'stopped', 'Остановлен');
-        }
-
-        emit('ui:loop-command', {
-          type,
-          action,
-          bars: bars === null ? undefined : bars
-        });
-      }
-
-      document.getElementById('recordDrums').addEventListener('click', () => loopCommand('drums', 'record'));
-      document.getElementById('playDrums').addEventListener('click', () => loopCommand('drums', 'play'));
-      document.getElementById('stopDrums').addEventListener('click', () => loopCommand('drums', 'stop'));
-
-      document.getElementById('recordSynth').addEventListener('click', () => loopCommand('synth', 'record'));
-      document.getElementById('playSynth').addEventListener('click', () => loopCommand('synth', 'play'));
-      document.getElementById('stopSynth').addEventListener('click', () => loopCommand('synth', 'stop'));
-
-      // Модули могут сообщать UI о фактическом состоянии циклов.
-      window.addEventListener('loop:status', event => {
-        const { type, state } = event.detail || {};
-        if (type !== 'drums' && type !== 'synth') return;
-
-        const messages = {
-          recording: 'Идёт запись',
-          playing: 'Воспроизведение',
-          stopped: 'Остановлен'
-        };
-        setLoopStatus(type, state, messages[state] || 'Готов');
-      });
-
-      // Переключение режимов клавишами 1 и 2.
-      window.addEventListener('keydown', event => {
-        if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
-        if (event.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)) return;
-        if (event.key === '1') setMode('drum');
-        if (event.key === '2') setMode('synth');
-      });
-
-      async function startCamera() {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          cameraFallback.hidden = false;
-          return;
-        }
-
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-          camera.srcObject = stream;
-          camera.hidden = false;
-          cameraFallback.hidden = true;
-          await camera.play();
-        } catch (error) {
-          camera.hidden = false;
-          cameraFallback.hidden = false;
-          console.warn('[Camera] Камера недоступна или доступ запрещён:', error);
-        }
-      }
-
-      setMode('drum');
-      sendTimingSettings();
-      emit('ui:drum-settings-change', { instrument: drumInstrumentInput.value });
-      sendSynthSettings();
-      startCamera();
-    })();
-  </script>
+  <script type="module" src="../js/main.js"></script>
 </body>
 </html>
