@@ -1,3 +1,13 @@
+const notesByPattern = new Map([
+  ['up,down,down,down,down', 1],
+  ['up,up,down,down,down', 2],
+  ['up,up,up,down,down', 3],
+  ['up,up,up,up,down', 4],
+  ['up,up,up,up,up', 5],
+  ['down,up,down,down,up', 6],
+  ['up,up,down,down,up', 7]
+])
+
 function distance(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
 }
@@ -42,14 +52,8 @@ export function analyzeHand(hand) {
   const thumbSpan = distance(hand[4], hand[17]) / palmWidth
   const thumb = thumbGap > 0.45 && thumbSpan > 1.3 ? 'up' : 'down'
 
-  const states = fingers.map(finger => finger.state)
-  const pattern = states.join(',')
-  let note = null
-
-  if (pattern === 'up,down,down,down') note = 1
-  else if (pattern === 'up,up,down,down') note = 2
-  else if (pattern === 'up,up,up,down') note = 3
-  else if (pattern === 'up,up,up,up') note = thumb === 'up' ? 5 : 4
+  const pattern = [thumb, ...fingers.map(finger => finger.state)].join(',')
+  const note = notesByPattern.get(pattern) ?? null
 
   return { note, thumb, fingers, thumbGap, thumbSpan }
 }
