@@ -41,13 +41,20 @@ export class LoopManager {
         return loop;
     }
 
-    startRecording(type, bars = 4) {
+    startRecording(type, bars = 4, startTime = null) {
         const loop = this.getLoop(type);
         const duration = this.timingSystem.getLoopDuration(bars);
+        const nextBarTime = this.timingSystem.getNextBarTime();
+        const recordingStartTime = startTime ?? nextBarTime;
+
+        if (!Number.isFinite(recordingStartTime) ||
+            recordingStartTime < nextBarTime - 0.001) {
+            throw new RangeError("Recording start time must be at or after the next bar");
+        }
 
         loop.events = [];
         loop.bars = bars;
-        loop.recordingStartTime = this.timingSystem.getNextBarTime();
+        loop.recordingStartTime = recordingStartTime;
         loop.recordingEndTime =
             loop.recordingStartTime + duration;
         loop.recording = true;
