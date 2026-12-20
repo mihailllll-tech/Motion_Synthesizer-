@@ -17,7 +17,18 @@ function validHand(hand) {
     && distance(hand[5], hand[17]) > 1e-6
 }
 
-export function analyzeHand(hand) {
+function pinkyLooksFolded(points, aspect) {
+  function span(base) {
+    const start = points[base]
+    const tip = points[base + 3]
+    if (!start || !tip) return NaN
+    return Math.hypot((tip.x - start.x) * aspect, tip.y - start.y)
+  }
+
+  return span(17) < 0.6 * span(13)
+}
+
+export function analyzeHand(hand, inFrame, frameAspect = 1) {
   if (!validHand(hand)) return null
 
   const palmWidth = distance(hand[5], hand[17])
@@ -52,14 +63,19 @@ export function analyzeHand(hand) {
   const thumbSpan = distance(hand[4], hand[17]) / palmWidth
   const thumb = thumbGap > 0.45 && thumbSpan > 1.3 ? 'up' : 'down'
 
+  const openHand = thumb === 'up' && fingers.every(finger => finger.state === 'up')
+  if (openHand && pinkyLooksFolded(inFrame ?? hand, inFrame ? frameAspect : 1)) {
+    fingers[3].state = 'down'
+  }
+
   const pattern = [thumb, ...fingers.map(finger => finger.state)].join(',')
   const note = notesByPattern.get(pattern) ?? null
 
   return { note, thumb, fingers, thumbGap, thumbSpan }
 }
 
-export function detectNote(hand) {
-  return analyzeHand(hand)?.note ?? null
+export function detectNote(hand, inFrame, frameAspect) {
+  return analyzeHand(hand, inFrame, frameAspect)?.note ?? null
 }
 
 export class StableNote {
