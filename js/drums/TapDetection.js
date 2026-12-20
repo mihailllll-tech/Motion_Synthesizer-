@@ -8,6 +8,7 @@ export class TapDetection {
         this.cooldownMs = options.cooldownMs ?? 150;
 
         this.adaptiveNoiseFloor = options.adaptiveNoiseFloor ?? true;
+        this.calibrationMode = options.calibrationMode ?? (this.adaptiveNoiseFloor ? 'auto' : 'manual');
         this.noiseMultiplier = options.noiseMultiplier ?? 3.2;
         this.calibrationDurationMs = options.calibrationDurationMs ?? 600;
         this.spikeRatio = options.spikeRatio ?? 1.6; // отсекаем плавный фон и речь, оставляем резкий стук
@@ -91,7 +92,7 @@ export class TapDetection {
             this.isAboveThreshold = false;
             this.prevRms = 0;
 
-            if (this.adaptiveNoiseFloor) {
+            if (this.calibrationMode === 'auto' && this.adaptiveNoiseFloor) {
                 this.calibrate();
             }
 
@@ -124,7 +125,7 @@ export class TapDetection {
             this.mediaStream = null;
         }
 
-        // общий AudioContext закрывает владелец (например main / AudioEngine)
+        // общий AudioContext закрывает владелец
         if (this.audioContext && !this.sharedAudioContext) {
             this.audioContext.close();
         }
@@ -134,14 +135,53 @@ export class TapDetection {
     }
 
     calibrate() {
+        this.calibrationMode = 'auto';
+        this.adaptiveNoiseFloor = true;
         this.isCalibrating = true;
         this.calibrationSamples = [];
         this.calibrationStartTime = performance.now();
     }
 
+    setCalibrationMode(mode) {
+        if (mode !== 'auto' && mode !== 'manual') {
+            console.warn(`[TapDetection] Неизвестный режим калибровки: ${mode}`);
+            return false;
+        }
+
+        this.calibrationMode = mode;
+        if (mode === 'manual') {
+            this.adaptiveNoiseFloor = false;
+            this.isCalibrating = false;
+            this.threshold = this.minThreshold;
+        } else {
+            this.adaptiveNoiseFloor = true;
+            if (this.isRunning) {
+                this.calibrate();
+            }
+        }
+        return true;
+    }
+
+    setManualThreshold(newThreshold) {
+        this.calibrationMode = 'manual';
+        this.adaptiveNoiseFloor = false;
+        this.isCalibrating = false;
+        this.setThreshold(newThreshold);
+    }
+
     setThreshold(newThreshold) {
         this.minThreshold = Math.max(0.005, newThreshold);
         this.threshold = this.minThreshold;
+    }
+
+    getCalibrationState() {
+        return {
+            mode: this.calibrationMode,
+            isCalibrating: this.isCalibrating,
+            noiseFloor: this.noiseFloor,
+            threshold: this.threshold,
+            minThreshold: this.minThreshold
+        };
     }
 
     _calculateRms() {
@@ -187,11 +227,12 @@ export class TapDetection {
             this.onLevelUpdate({
                 rms,
                 threshold: this.threshold,
-                isCalibrating: this.isCalibrating
+                isCalibrating: this.isCalibrating,
+                mode: this.calibrationMode
             });
         }
 
-        if (this.isCalibrating) {
+        if (this.isCalibrating && this.calibrationMode === 'auto') {
             this._updateCalibration(rms, nowMs);
             this.prevRms = rms;
             this.rafId = requestAnimationFrame(() => this._detectLoop(sessionId));
