@@ -46,41 +46,6 @@ export class DrumController {
             ?? performance.now() / 1000;
     }
 
-    _resolveTime(time, useQuantize = this.quantize) {
-        const rawTime = typeof time === 'number' && Number.isFinite(time)
-            ? Math.max(0, time)
-            : this.getCurrentAudioTime();
-
-        if (useQuantize && typeof this.timingSystem?.getNextBeatTime === 'function') {
-            return this.timingSystem.getNextBeatTime(rawTime);
-        }
-        return rawTime;
-    }
-
-    _createEvent(instrument, time) {
-        const validInstrument = this.availableInstruments.includes(instrument)
-            ? instrument
-            : this.currentInstrument;
-
-        return {
-            id: `drum_${++this._eventCounter}_${Math.random().toString(36).slice(2, 7)}`,
-            instrument: validInstrument,
-            time
-        };
-    }
-
-    _syncTrackToLoopManager(events) {
-        if (!this.loopManager) return;
-
-        if (typeof this.loopManager.setTrackEvents === 'function') {
-            this.loopManager.setTrackEvents(DRUM_TRACK, events);
-        } else if (typeof this.loopManager.replaceEvents === 'function') {
-            this.loopManager.replaceEvents(DRUM_TRACK, events);
-        } else if (this.loopManager.tracks && typeof this.loopManager.tracks === 'object') {
-            this.loopManager.tracks[DRUM_TRACK] = [...events];
-        }
-    }
-
     getEvents() {
         if (typeof this.loopManager?.getEvents === 'function') {
             const external = this.loopManager.getEvents(DRUM_TRACK);
@@ -92,25 +57,65 @@ export class DrumController {
     }
 
     handleTap({ time } = {}) {
+        const info = this.loopManager?.getLoopInfo?.(DRUM_TRACK);
+        // Вне активной записи не копим удары в локальном буфере.
+        if (this.loopManager && info && !info.recording) {
+            return null;
+        }
+
         const eventTime = this._resolveTime(time, this.quantize);
         const drumEvent = this._createEvent(this.currentInstrument, eventTime);
 
         this._playSound(drumEvent.instrument, drumEvent.time);
-        this._recordEvent(drumEvent);
+        this._recordLiveEvent(drumEvent, info);
 
         return drumEvent;
     }
 
-    addEvent({ instrument = this.currentInstrument, time, quantize = false, playPreview = false } = {}) {
+    triggerManualHit(instrument = this.currentInstrument) {
+        if (instrument !== this.currentInstrument && !this.setInstrument(instrument)) {
+            return null;
+        }
+        return this.handleTap({ time: this.getCurrentAudioTime() });
+    }
+
+    addEvent({ instrument = this.currentInstrument, time, quantize = false, playPreview = false, velocity = 1 } = {}) {
         if (!this.availableInstruments.includes(instrument)) {
             console.warn(`[DrumController] Неизвестный инструмент: ${instrument}`);
             return null;
         }
 
         const eventTime = this._resolveTime(time, quantize);
-        const drumEvent = this._createEvent(instrument, eventTime);
+        if (!this._isInsideBounds(eventTime)) {
+            return null;
+        }
 
-        this._recordEvent(drumEvent);
+        const drumEvent = {
+            ...this._createEvent(instrument, eventTime),
+            velocity
+        };
+
+        const info = this.loopManager?.getLoopInfo?.(DRUM_TRACK);
+        if (this.loopManager && info?.recording) {
+            // Во время записи LoopManager ждёт абсолютное время, а не смещение внутри цикла.
+            const startTime = info.recordingStartTime ?? 0;
+            const recorded = this.loopManager.recordEvent?.(DRUM_TRACK, {
+                ...drumEvent,
+                time: startTime + eventTime
+            });
+            if (recorded === false) return null;
+        } else {
+            const loop = this.loopManager?.getLoop?.(DRUM_TRACK);
+            if (loop && Array.isArray(loop.events)) {
+                loop.events.push(drumEvent);
+                loop.events.sort((a, b) => a.time - b.time);
+            } else {
+                this._localEvents.push(drumEvent);
+                this._localEvents.sort((a, b) => a.time - b.time);
+                this._syncTrackToLoopManager(this._localEvents);
+            }
+        }
+
         if (playPreview) {
             this._playSound(drumEvent.instrument, drumEvent.time);
         }
@@ -123,22 +128,30 @@ export class DrumController {
             return null;
         }
 
+        const updatedTime = this._resolveTime(newTime, quantize);
+        if (!this._isInsideBounds(updatedTime)) {
+            return null;
+        }
+
+        const loop = this.loopManager?.getLoop?.(DRUM_TRACK);
+        if (loop && Array.isArray(loop.events)) {
+            const target = loop.events.find((ev, i) => (ev?.id ?? i) === eventId);
+            if (!target) return null;
+            target.time = updatedTime;
+            loop.events.sort((a, b) => a.time - b.time);
+            return target;
+        }
+
         const events = [...this.getEvents()];
         const idx = events.findIndex((ev, i) => (ev?.id ?? i) === eventId);
         if (idx === -1) return null;
 
-        const updatedTime = this._resolveTime(newTime, quantize);
-        const updatedEvent = {
-            ...events[idx],
-            time: updatedTime
-        };
-
+        const updatedEvent = { ...events[idx], time: updatedTime };
         events[idx] = updatedEvent;
         events.sort((a, b) => a.time - b.time);
 
         this._localEvents = events;
         this._syncTrackToLoopManager(events);
-
         return updatedEvent;
     }
 
@@ -147,6 +160,15 @@ export class DrumController {
     }
 
     removeEvent(eventId) {
+        const loop = this.loopManager?.getLoop?.(DRUM_TRACK);
+        if (loop && Array.isArray(loop.events)) {
+            const idx = loop.events.findIndex((ev, i) => (ev?.id ?? i) === eventId);
+            if (idx === -1) return false;
+            // Мутируем массив на месте, чтобы не оторвать ссылку у планировщика.
+            loop.events.splice(idx, 1);
+            return true;
+        }
+
         const events = [...this.getEvents()];
         const idx = events.findIndex((ev, i) => (ev?.id ?? i) === eventId);
         if (idx === -1) return false;
@@ -163,20 +185,76 @@ export class DrumController {
         return true;
     }
 
-    triggerManualHit(instrument = this.currentInstrument) {
-        if (instrument !== this.currentInstrument && !this.setInstrument(instrument)) {
-            return null;
+    _resolveTime(time, useQuantize = this.quantize) {
+        const rawTime = typeof time === 'number' && Number.isFinite(time)
+            ? time
+            : this.getCurrentAudioTime();
+
+        if (useQuantize && typeof this.timingSystem?.getNextBeatTime === 'function') {
+            return this.timingSystem.getNextBeatTime(rawTime);
         }
-        return this.handleTap({ time: this.getCurrentAudioTime() });
+        return rawTime;
     }
 
-    _recordEvent(drumEvent) {
-        this._localEvents.push(drumEvent);
-        this._localEvents.sort((a, b) => a.time - b.time);
+    _getLoopDuration() {
+        const info = this.loopManager?.getLoopInfo?.(DRUM_TRACK);
+        if (typeof info?.duration === 'number' && info.duration > 0) {
+            return info.duration;
+        }
+        const loop = this.loopManager?.getLoop?.(DRUM_TRACK);
+        if (typeof loop?.duration === 'number' && loop.duration > 0) {
+            return loop.duration;
+        }
+        return null;
+    }
 
-        // LoopManager ждёт имя дорожки именно 'drums'
-        if (typeof this.loopManager?.recordEvent === 'function') {
+    _isInsideBounds(time) {
+        if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) {
+            return false;
+        }
+        const duration = this._getLoopDuration();
+        if (duration !== null && time >= duration) {
+            return false;
+        }
+        return true;
+    }
+
+    _createEvent(instrument, time) {
+        const validInstrument = this.availableInstruments.includes(instrument)
+            ? instrument
+            : this.currentInstrument;
+
+        return {
+            id: `drum_${++this._eventCounter}_${Math.random().toString(36).slice(2, 7)}`,
+            instrument: validInstrument,
+            time
+        };
+    }
+
+    _recordLiveEvent(drumEvent, info) {
+        if (!this.loopManager) {
+            this._localEvents.push(drumEvent);
+            this._localEvents.sort((a, b) => a.time - b.time);
+            return;
+        }
+
+        if (typeof this.loopManager.recordEvent === 'function') {
             this.loopManager.recordEvent(DRUM_TRACK, drumEvent);
+        } else if (info?.recording) {
+            this._localEvents.push(drumEvent);
+            this._localEvents.sort((a, b) => a.time - b.time);
+        }
+    }
+
+    _syncTrackToLoopManager(events) {
+        if (!this.loopManager) return;
+
+        if (typeof this.loopManager.setTrackEvents === 'function') {
+            this.loopManager.setTrackEvents(DRUM_TRACK, events);
+        } else if (typeof this.loopManager.replaceEvents === 'function') {
+            this.loopManager.replaceEvents(DRUM_TRACK, events);
+        } else if (this.loopManager.tracks && typeof this.loopManager.tracks === 'object') {
+            this.loopManager.tracks[DRUM_TRACK] = [...events];
         }
     }
 
