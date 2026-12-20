@@ -39,11 +39,19 @@ export class TapDetection {
         return this.isRunning && sessionId === this.startSessionId;
     }
 
+    _stopStream(stream) {
+        if (!stream || typeof stream.getTracks !== 'function') return;
+        stream.getTracks().forEach((track) => track.stop());
+    }
+
     async start() {
         if (this.isRunning) return;
 
         const sessionId = ++this.startSessionId;
         this.isRunning = true;
+
+        let stream = null;
+        let ctx = null;
 
         try {
             if (!navigator.mediaDevices?.getUserMedia) {
@@ -51,7 +59,7 @@ export class TapDetection {
             }
 
             // отключаем шумоподавление и автоусиление, чтобы не резать атаку короткого удара
-            const stream = await navigator.mediaDevices.getUserMedia({
+            stream = await navigator.mediaDevices.getUserMedia({
                 audio: {
                     echoCancellation: false,
                     noiseSuppression: false,
@@ -60,11 +68,11 @@ export class TapDetection {
             });
 
             if (!this._isCurrentSession(sessionId)) {
-                stream.getTracks().forEach((track) => track.stop());
+                this._stopStream(stream);
                 return;
             }
 
-            const ctx = this.sharedAudioContext
+            ctx = this.sharedAudioContext
                 || new (window.AudioContext || window.webkitAudioContext)();
 
             if (ctx.state === 'suspended') {
@@ -72,7 +80,7 @@ export class TapDetection {
             }
 
             if (!this._isCurrentSession(sessionId)) {
-                stream.getTracks().forEach((track) => track.stop());
+                this._stopStream(stream);
                 if (!this.sharedAudioContext && ctx.state !== 'closed') {
                     ctx.close();
                 }
@@ -98,6 +106,11 @@ export class TapDetection {
 
             this._detectLoop(sessionId);
         } catch (error) {
+            this._stopStream(stream);
+            if (ctx && !this.sharedAudioContext && ctx.state !== 'closed') {
+                ctx.close();
+            }
+
             // чужая или уже отменённая сессия не должна гасить новый активный поток
             if (sessionId === this.startSessionId) {
                 this.stop();
@@ -121,7 +134,7 @@ export class TapDetection {
         }
 
         if (this.mediaStream) {
-            this.mediaStream.getTracks().forEach((track) => track.stop());
+            this._stopStream(this.mediaStream);
             this.mediaStream = null;
         }
 
@@ -162,16 +175,24 @@ export class TapDetection {
         return true;
     }
 
-    setManualThreshold(newThreshold) {
+    setManualThreshold(threshold) {
+        if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold <= 0) {
+            return false;
+        }
         this.calibrationMode = 'manual';
-        this.adaptiveNoiseFloor = false;
         this.isCalibrating = false;
-        this.setThreshold(newThreshold);
+        this.manualThreshold = threshold;
+        this.threshold = threshold;
+        return true;
     }
 
     setThreshold(newThreshold) {
+        if (typeof newThreshold !== 'number' || !Number.isFinite(newThreshold)) {
+            return false;
+        }
         this.minThreshold = Math.max(0.005, newThreshold);
         this.threshold = this.minThreshold;
+        return true;
     }
 
     getCalibrationState() {
