@@ -252,7 +252,140 @@
       accent-color: var(--accent);
     }
 
+
+    .loop-progress {
+      position: fixed;
+      left: 50%;
+      bottom: 22px;
+      transform: translateX(-50%);
+      z-index: 20;
+      width: min(920px, calc(100vw - 40px));
+      margin: 0;
+      padding: 14px 18px;
+      background: rgba(0,0,0,.78);
+      border: 1px solid rgba(255,255,255,.28);
+      box-sizing: border-box;
+    }
+
+    .loop-progress[hidden] { display: none; }
+
+    .loop-progress-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 12px;
+      font-size: 12px;
+    }
+
+    .loop-progress-heading strong { color: #fff; }
+    .loop-progress-heading span { color: var(--muted); text-align: right; }
+
+    .loop-timeline {
+      position: relative;
+      height: 36px;
+      margin: 0 8px;
+    }
+
+    .loop-count-in-segment {
+      position: absolute;
+      top: 5px;
+      bottom: 5px;
+      left: 0;
+      width: 0;
+      background: rgba(255, 213, 74, .16);
+      border-left: 1px solid rgba(255, 213, 74, .8);
+      border-right: 1px dashed rgba(255, 213, 74, .8);
+      box-sizing: border-box;
+      z-index: 1;
+    }
+
+    .loop-timeline-track {
+      position: absolute;
+      top: 15px;
+      left: 0;
+      right: 0;
+      height: 6px;
+      background: rgba(255,255,255,.2);
+    }
+
+    .loop-timeline-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0;
+      background: var(--accent);
+    }
+
+    .loop-timeline-playhead {
+      position: absolute;
+      top: -3px;
+      left: 0;
+      width: 4px;
+      height: 24px;
+      background: #fff;
+      transform: translateX(-50%);
+      box-shadow: 0 0 5px rgba(0,0,0,.7);
+    }
+
+    .loop-bar-marker {
+      position: absolute;
+      top: -2px;
+      width: 1px;
+      height: 22px;
+      background: rgba(255,255,255,.85);
+      transform: translateX(-50%);
+      z-index: 2;
+    }
+
+    .loop-beat-marker {
+      position: absolute;
+      top: 25px;
+      width: 5px;
+      height: 5px;
+      background: rgba(255,255,255,.55);
+      transform: translateX(-50%);
+      z-index: 3;
+    }
+
+    .loop-beat-marker.strong {
+      width: 8px;
+      height: 8px;
+      top: 23px;
+      background: var(--accent);
+    }
+
+    .loop-event-marker {
+      position: absolute;
+      top: 8px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ffd54a;
+      border: 2px solid #171717;
+      box-shadow: 0 0 7px rgba(255, 213, 74, .9);
+      transform: translateX(-50%);
+      z-index: 5;
+      box-sizing: border-box;
+    }
+
+    .loop-bar-labels {
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .loop-bar-labels span { flex: 1; text-align: center; }
+
     @media (max-width: 520px) {
+      .loop-progress {
+        bottom: 10px;
+        width: calc(100vw - 20px);
+        padding: 10px 12px;
+      }
+
       .diagnostics {
         top: 100px;
         right: 8px;
@@ -501,6 +634,24 @@
       </p>
     </section>
   </aside>
+
+  <div class="loop-progress" id="drumLoopProgress" hidden aria-live="polite">
+    <div class="loop-progress-heading">
+      <strong id="drumProgressTitle">Подготовка</strong>
+      <span id="drumProgressDetails">—</span>
+    </div>
+    <div class="loop-timeline" id="drumTimeline">
+      <div class="loop-count-in-segment" id="drumCountInSegment"></div>
+      <div class="loop-timeline-track">
+        <div class="loop-timeline-fill" id="drumTimelineFill"></div>
+        <div class="loop-timeline-playhead" id="drumTimelinePlayhead"></div>
+      </div>
+      <div id="drumBarMarkers"></div>
+      <div id="drumBeatMarkers"></div>
+      <div id="drumEventMarkers"></div>
+    </div>
+    <div class="loop-bar-labels" id="drumBarLabels"></div>
+  </div>
 
   <script type="module" src="../js/main.js"></script>
 </body>

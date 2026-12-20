@@ -30,7 +30,17 @@ const elements = {
     drumBars: document.getElementById("drumBars"),
     synthBars: document.getElementById("synthBars"),
     drumStatus: document.getElementById("drumStatus"),
-    synthStatus: document.getElementById("synthStatus")
+    synthStatus: document.getElementById("synthStatus"),
+    drumLoopProgress: document.getElementById("drumLoopProgress"),
+    drumProgressTitle: document.getElementById("drumProgressTitle"),
+    drumProgressDetails: document.getElementById("drumProgressDetails"),
+    drumTimelineFill: document.getElementById("drumTimelineFill"),
+    drumTimelinePlayhead: document.getElementById("drumTimelinePlayhead"),
+    drumCountInSegment: document.getElementById("drumCountInSegment"),
+    drumBarMarkers: document.getElementById("drumBarMarkers"),
+    drumBeatMarkers: document.getElementById("drumBeatMarkers"),
+    drumEventMarkers: document.getElementById("drumEventMarkers"),
+    drumBarLabels: document.getElementById("drumBarLabels")
 };
 
 let currentMode = "drum";
@@ -42,6 +52,7 @@ let drumController = null;
 let tapDetection = null;
 let schedulerId = null;
 let wasDrumRecording = false;
+let drumRecordingPlan = null;
 
 function showError(message) {
     console.error("[Motion Synthesizer]", message);
@@ -135,6 +146,34 @@ function updateMicrophoneLevel({ rms, threshold, isCalibrating }) {
     }
 }
 
+function addDrumEventMarker(event) {
+    const plan = drumRecordingPlan;
+
+    if (!plan || !elements.drumEventMarkers ||
+        !Number.isFinite(event.time) ||
+        event.time < plan.recordingStart ||
+        event.time >= plan.recordingEnd) {
+        return;
+    }
+
+    // DrumController уже передал событие в LoopManager до вызова onTap.
+    // Поэтому точку рисуем только если событие действительно оказалось в loop.
+    const relativeTime = event.time - plan.recordingStart;
+    const savedEvents = loopManager?.getEvents("drums") ?? [];
+    const wasSaved = savedEvents.some(saved =>
+        Math.abs(saved.time - relativeTime) < 0.02 &&
+        saved.instrument === event.instrument
+    );
+
+    if (!wasSaved) return;
+
+    const marker = document.createElement("span");
+    marker.className = "loop-event-marker";
+    marker.style.left = `${(1 + relativeTime / plan.duration * plan.bars) / (plan.bars + 1) * 100}%`;
+    marker.title = event.instrument || "Удар";
+    elements.drumEventMarkers.append(marker);
+}
+
 function handleDetectedTap(event) {
     if (!event) return;
 
@@ -152,6 +191,8 @@ function handleDetectedTap(event) {
 
     elements.lastTap.textContent = names[event.instrument] || event.instrument || "Удар";
     elements.microphoneStatus.textContent = "Удар обнаружен";
+
+    addDrumEventMarker(event);
 }
 
 async function startMicrophone() {
@@ -257,9 +298,108 @@ elements.drumInstrument.addEventListener("change", () => {
 
 // -------------------- DRUM LOOP --------------------
 
+function createDrumTimeline(bars, beatsPerBar) {
+    elements.drumBarMarkers.replaceChildren();
+    elements.drumBeatMarkers.replaceChildren();
+    elements.drumBarLabels.replaceChildren();
+
+    // The first bar is the count-in; the remaining bars are the recorded loop.
+    const totalBars = bars + 1;
+    const totalBeats = totalBars * beatsPerBar;
+    const countInWidth = 100 / totalBars;
+    elements.drumCountInSegment.style.width = `${countInWidth}%`;
+
+    for (let bar = 0; bar <= totalBars; bar += 1) {
+        const marker = document.createElement("span");
+        marker.className = "loop-bar-marker";
+        marker.style.left = `${bar / totalBars * 100}%`;
+        elements.drumBarMarkers.append(marker);
+    }
+
+    for (let beat = 0; beat < totalBeats; beat += 1) {
+        const marker = document.createElement("span");
+        marker.className = beat % beatsPerBar === 0
+            ? "loop-beat-marker strong"
+            : "loop-beat-marker";
+        marker.style.left = `${beat / totalBeats * 100}%`;
+        elements.drumBeatMarkers.append(marker);
+    }
+
+    const countInLabel = document.createElement("span");
+    countInLabel.textContent = "Отсчёт";
+    countInLabel.style.flex = "1";
+    elements.drumBarLabels.append(countInLabel);
+
+    for (let bar = 1; bar <= bars; bar += 1) {
+        const label = document.createElement("span");
+        label.textContent = String(bar);
+        elements.drumBarLabels.append(label);
+    }
+}
+
+function setDrumTimelineProgress(progress) {
+    const percent = Math.max(0, Math.min(1, progress)) * 100;
+    elements.drumTimelineFill.style.width = `${percent}%`;
+    elements.drumTimelinePlayhead.style.left = `${percent}%`;
+}
+
+function updateDrumRecordingProgress(currentTime) {
+    const plan = drumRecordingPlan;
+    if (!plan || plan.phase === "stopped" || plan.phase === "completed") return;
+
+    if (currentTime < plan.countInStart) {
+        const seconds = plan.countInStart - currentTime;
+        elements.drumProgressTitle.textContent = "Ожидание отсчёта";
+        elements.drumProgressDetails.textContent =
+            `Отсчёт через ${seconds.toFixed(1)} с`;
+        elements.drumStatus.textContent =
+            "Отсчёт начнётся на ближайшей границе такта.";
+        setDrumTimelineProgress(0);
+        return;
+    }
+
+    if (currentTime < plan.recordingStart) {
+        plan.phase = "count-in";
+        const elapsed = currentTime - plan.countInStart;
+        const currentBeat = Math.min(
+            plan.beatsPerBar,
+            Math.floor(elapsed / plan.beatDuration) + 1
+        );
+        const secondsLeft = Math.max(0, plan.recordingStart - currentTime);
+
+        elements.drumProgressTitle.textContent = `Отсчёт: ${currentBeat} / ${plan.beatsPerBar}`;
+        elements.drumProgressDetails.textContent =
+            `Запись через ${secondsLeft.toFixed(1)} с`;
+        elements.drumStatus.textContent =
+            `Подготовительный такт: ${currentBeat} из ${plan.beatsPerBar}.`;
+        const countInProgress = Math.max(0, Math.min(1, elapsed / plan.barDuration));
+        setDrumTimelineProgress(countInProgress / (plan.bars + 1));
+        return;
+    }
+
+    plan.phase = "recording";
+    const elapsed = currentTime - plan.recordingStart;
+    const recordingProgress = Math.min(1, elapsed / plan.duration);
+    const progress = (1 + recordingProgress * plan.bars) / (plan.bars + 1);
+    const remaining = Math.max(0, plan.recordingEnd - currentTime);
+    const barsLeft = Math.max(0, Math.ceil(remaining / plan.barDuration));
+
+    elements.drumProgressTitle.textContent = "Идёт запись";
+    elements.drumProgressDetails.textContent =
+        `Осталось ${barsLeft} такт. · ${remaining.toFixed(1)} с`;
+    elements.drumStatus.textContent =
+        `Запись: ${Math.min(plan.bars, Math.floor(elapsed / plan.barDuration) + 1)} из ${plan.bars} тактов.`;
+    setDrumTimelineProgress(progress);
+}
+
 async function startDrumRecording() {
     if (currentMode !== "drum") {
         showError("Сначала переключитесь в режим ударных.");
+        return;
+    }
+
+    if (loopManager?.getLoopInfo("drums").recording) {
+        elements.drumStatus.textContent = "Запись уже выполняется.";
         return;
     }
 
@@ -273,15 +413,40 @@ async function startDrumRecording() {
         applyTimingSettings();
 
         const bars = Math.max(1, Math.min(16, Number(elements.drumBars.value) || 2));
-        const startTime = loopManager.startRecording("drums", bars);
+        const beatsPerBar = Number(elements.beatsPerBar.value) || 4;
+        const barDuration = timingSystem.getBarDuration();
+        const beatDuration = timingSystem.getBeatDuration();
+        const countInStart = timingSystem.getNextBarTime();
+        const recordingStart = countInStart + barDuration;
+        const duration = timingSystem.getLoopDuration(bars);
+        const recordingEnd = recordingStart + duration;
 
+        const startTime = loopManager.startRecording("drums", bars, recordingStart);
         if (startTime === false) {
             showError("Не удалось начать запись Drum Loop.");
             return;
         }
 
-        elements.drumStatus.textContent =
-            `Запись начнётся на следующей границе такта (${bars} такт.)`;
+        drumRecordingPlan = {
+            phase: "waiting",
+            countInStart,
+            recordingStart,
+            recordingEnd,
+            duration,
+            barDuration,
+            beatDuration,
+            bars,
+            beatsPerBar
+        };
+
+        createDrumTimeline(bars, beatsPerBar);
+        elements.drumEventMarkers.replaceChildren();
+        elements.drumLoopProgress.hidden = false;
+        setDrumTimelineProgress(0);
+        elements.drumProgressTitle.textContent = "Подготовка";
+        elements.drumProgressDetails.textContent = "Один такт до записи";
+        elements.drumStatus.textContent = "Ожидание начала отсчёта.";
+        wasDrumRecording = true;
     } catch (error) {
         showError(error.message);
     }
@@ -293,6 +458,18 @@ function stopDrumLoop() {
     const info = loopManager.getLoopInfo("drums");
     if (info.recording) loopManager.stopRecording("drums");
     loopManager.stopPlayback("drums");
+
+    if (drumRecordingPlan && drumRecordingPlan.phase !== "completed") {
+        drumRecordingPlan.phase = "stopped";
+        elements.drumProgressTitle.textContent = "Запись остановлена";
+        elements.drumProgressDetails.textContent = "";
+        if (audioContext && audioContext.currentTime >= drumRecordingPlan.recordingStart) {
+            setDrumTimelineProgress(
+                (audioContext.currentTime - drumRecordingPlan.recordingStart) /
+                drumRecordingPlan.duration
+            );
+        }
+    }
 
     const updatedInfo = loopManager.getLoopInfo("drums");
     elements.drumStatus.textContent = `Запись остановлена. Событий: ${updatedInfo.eventCount}`;
@@ -366,10 +543,23 @@ function scheduler() {
     if (loopManager) {
         loopManager.update();
         const info = loopManager.getLoopInfo("drums");
+        const currentTime = audioContext?.currentTime ?? 0;
+
+        updateDrumRecordingProgress(currentTime);
 
         if (wasDrumRecording && !info.recording) {
-            elements.drumStatus.textContent =
-                `Запись завершена. Событий: ${info.eventCount}`;
+            if (drumRecordingPlan && currentTime >= drumRecordingPlan.recordingEnd) {
+                drumRecordingPlan.phase = "completed";
+                setDrumTimelineProgress(1);
+                elements.drumProgressTitle.textContent = "Запись завершена";
+                elements.drumProgressDetails.textContent =
+                    `${info.eventCount} событий`;
+                elements.drumStatus.textContent =
+                    `Запись завершена. Событий: ${info.eventCount}`;
+            } else if (!drumRecordingPlan || drumRecordingPlan.phase !== "stopped") {
+                elements.drumStatus.textContent =
+                    `Запись остановлена. Событий: ${info.eventCount}`;
+            }
         }
 
         wasDrumRecording = info.recording;
