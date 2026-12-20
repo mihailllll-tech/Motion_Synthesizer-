@@ -69,9 +69,10 @@ export class GestureRecognition {
       }
     })
 
+    const noteFor = side => side ? detectNote(side.hand, side.inFrame, frameAspect) : null
     return {
-      leftGestureId: this.#left.update(left ? detectNote(left.hand) : null, now, Boolean(left)),
-      rightGestureId: this.#right.update(right ? detectNote(right.hand) : null, now, Boolean(right)),
+      leftGestureId: this.#left.update(noteFor(left), now, Boolean(left)),
+      rightGestureId: this.#right.update(noteFor(right), now, Boolean(right)),
       volume: this.#updateVolume(right?.inFrame, now),
       chordQuality: this.#updateChordQuality(left?.inFrame, now, frameAspect)
     }

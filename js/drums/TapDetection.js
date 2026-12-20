@@ -8,9 +8,10 @@ export class TapDetection {
         this.cooldownMs = options.cooldownMs ?? 150;
 
         this.adaptiveNoiseFloor = options.adaptiveNoiseFloor ?? true;
+        this.calibrationMode = options.calibrationMode ?? (this.adaptiveNoiseFloor ? 'auto' : 'manual');
         this.noiseMultiplier = options.noiseMultiplier ?? 3.2;
         this.calibrationDurationMs = options.calibrationDurationMs ?? 600;
-        this.spikeRatio = options.spikeRatio ?? 1.6; // резкость скачка, чтобы отличать стук от голоса
+        this.spikeRatio = options.spikeRatio ?? 1.6; // отсекаем плавный фон и речь, оставляем резкий стук
 
         this.audioContext = null;
         this.analyser = null;
@@ -30,7 +31,12 @@ export class TapDetection {
         this.startSessionId = 0;
 
         this.onLevelUpdate = options.onLevelUpdate ?? null;
+        this.onTap = options.onTap ?? null;
         this.onError = options.onError ?? null;
+    }
+
+    _isCurrentSession(sessionId) {
+        return this.isRunning && sessionId === this.startSessionId;
     }
 
     async start() {
@@ -44,7 +50,7 @@ export class TapDetection {
                 throw new Error('getUserMedia не поддерживается в этом браузере');
             }
 
-            // отключаем встроенное шумоподавление, иначе браузер режет короткие стуки
+            // отключаем шумоподавление и автоусиление, чтобы не резать атаку короткого удара
             const stream = await navigator.mediaDevices.getUserMedia({
                 audio: {
                     echoCancellation: false,
@@ -53,19 +59,28 @@ export class TapDetection {
                 }
             });
 
-            // если нажали stop() пока висело окно разрешения микрофона
-            if (!this.isRunning || sessionId !== this.startSessionId) {
+            if (!this._isCurrentSession(sessionId)) {
                 stream.getTracks().forEach((track) => track.stop());
                 return;
             }
 
-            this.mediaStream = stream;
-            this.audioContext = this.sharedAudioContext
+            const ctx = this.sharedAudioContext
                 || new (window.AudioContext || window.webkitAudioContext)();
 
-            if (this.audioContext.state === 'suspended') {
-                await this.audioContext.resume();
+            if (ctx.state === 'suspended') {
+                await ctx.resume();
             }
+
+            if (!this._isCurrentSession(sessionId)) {
+                stream.getTracks().forEach((track) => track.stop());
+                if (!this.sharedAudioContext && ctx.state !== 'closed') {
+                    ctx.close();
+                }
+                return;
+            }
+
+            this.mediaStream = stream;
+            this.audioContext = ctx;
 
             const source = this.audioContext.createMediaStreamSource(this.mediaStream);
             this.analyser = this.audioContext.createAnalyser();
@@ -77,15 +92,18 @@ export class TapDetection {
             this.isAboveThreshold = false;
             this.prevRms = 0;
 
-            if (this.adaptiveNoiseFloor) {
+            if (this.calibrationMode === 'auto' && this.adaptiveNoiseFloor) {
                 this.calibrate();
             }
 
-            this._detectLoop();
+            this._detectLoop(sessionId);
         } catch (error) {
-            this.stop();
-            if (typeof this.onError === 'function') {
-                this.onError(error);
+            // чужая или уже отменённая сессия не должна гасить новый активный поток
+            if (sessionId === this.startSessionId) {
+                this.stop();
+                if (typeof this.onError === 'function') {
+                    this.onError(error);
+                }
             }
             throw error;
         }
@@ -107,7 +125,7 @@ export class TapDetection {
             this.mediaStream = null;
         }
 
-        // не закрываем context, если он общий с AudioEngine
+        // общий AudioContext закрывает владелец
         if (this.audioContext && !this.sharedAudioContext) {
             this.audioContext.close();
         }
@@ -117,9 +135,38 @@ export class TapDetection {
     }
 
     calibrate() {
+        this.calibrationMode = 'auto';
+        this.adaptiveNoiseFloor = true;
         this.isCalibrating = true;
         this.calibrationSamples = [];
         this.calibrationStartTime = performance.now();
+    }
+
+    setCalibrationMode(mode) {
+        if (mode !== 'auto' && mode !== 'manual') {
+            console.warn(`[TapDetection] Неизвестный режим калибровки: ${mode}`);
+            return false;
+        }
+
+        this.calibrationMode = mode;
+        if (mode === 'manual') {
+            this.adaptiveNoiseFloor = false;
+            this.isCalibrating = false;
+            this.threshold = this.minThreshold;
+        } else {
+            this.adaptiveNoiseFloor = true;
+            if (this.isRunning) {
+                this.calibrate();
+            }
+        }
+        return true;
+    }
+
+    setManualThreshold(newThreshold) {
+        this.calibrationMode = 'manual';
+        this.adaptiveNoiseFloor = false;
+        this.isCalibrating = false;
+        this.setThreshold(newThreshold);
     }
 
     setThreshold(newThreshold) {
@@ -127,7 +174,19 @@ export class TapDetection {
         this.threshold = this.minThreshold;
     }
 
+    getCalibrationState() {
+        return {
+            mode: this.calibrationMode,
+            isCalibrating: this.isCalibrating,
+            noiseFloor: this.noiseFloor,
+            threshold: this.threshold,
+            minThreshold: this.minThreshold
+        };
+    }
+
     _calculateRms() {
+        if (!this.analyser || !this.dataArray) return 0;
+
         this.analyser.getFloatTimeDomainData(this.dataArray);
         let sumSquares = 0;
         for (let i = 0; i < this.dataArray.length; i++) {
@@ -138,18 +197,28 @@ export class TapDetection {
     }
 
     _updateCalibration(rms, nowMs) {
-        this.calibrationSamples.push(rms);
+        // резкие скачки во время калибровки не тянем в фоновый шум
+        if (rms <= this.minThreshold * 1.5) {
+            this.calibrationSamples.push(rms);
+        }
 
         if (nowMs - this.calibrationStartTime >= this.calibrationDurationMs) {
-            const avgNoise = this.calibrationSamples.reduce((acc, val) => acc + val, 0) / this.calibrationSamples.length;
+            if (!this.calibrationSamples.length) {
+                this.threshold = this.minThreshold;
+                this.isCalibrating = false;
+                return;
+            }
+
+            const avgNoise = this.calibrationSamples.reduce((acc, val) => acc + val, 0)
+                / this.calibrationSamples.length;
             this.noiseFloor = avgNoise;
             this.threshold = Math.max(this.minThreshold, avgNoise * this.noiseMultiplier);
             this.isCalibrating = false;
         }
     }
 
-    _detectLoop() {
-        if (!this.isRunning || !this.analyser) return;
+    _detectLoop(sessionId = this.startSessionId) {
+        if (!this._isCurrentSession(sessionId) || !this.analyser || !this.dataArray) return;
 
         const nowMs = performance.now();
         const rms = this._calculateRms();
@@ -158,14 +227,15 @@ export class TapDetection {
             this.onLevelUpdate({
                 rms,
                 threshold: this.threshold,
-                isCalibrating: this.isCalibrating
+                isCalibrating: this.isCalibrating,
+                mode: this.calibrationMode
             });
         }
 
-        if (this.isCalibrating) {
+        if (this.isCalibrating && this.calibrationMode === 'auto') {
             this._updateCalibration(rms, nowMs);
             this.prevRms = rms;
-            this.rafId = requestAnimationFrame(() => this._detectLoop());
+            this.rafId = requestAnimationFrame(() => this._detectLoop(sessionId));
             return;
         }
 
@@ -173,14 +243,17 @@ export class TapDetection {
         const isSharpAttack = rms > this.prevRms * this.spikeRatio;
 
         if (isLoudEnough) {
-            // срабатываем только на фронт удара, пока громкость не упадет обратно ниже порога
+            // триггерим только на нарастании, пока сигнал не упадёт ниже порога
             if (!this.isAboveThreshold && isSharpAttack && nowMs - this.lastTapTime > this.cooldownMs) {
                 this.lastTapTime = nowMs;
+                // силу удара не считаем, берём только время в секундах из AudioContext
                 const audioTime = this.audioContext ? this.audioContext.currentTime : nowMs / 1000;
 
-                // по ТЗ силу удара не меряем, передаем только время
                 if (typeof this.drumController?.handleTap === 'function') {
-                    this.drumController.handleTap({ time: audioTime });
+                    const event = this.drumController.handleTap({ time: audioTime });
+                    if (typeof this.onTap === 'function') {
+                        this.onTap(event);
+                    }
                 }
             }
             this.isAboveThreshold = true;
@@ -189,6 +262,6 @@ export class TapDetection {
         }
 
         this.prevRms = rms;
-        this.rafId = requestAnimationFrame(() => this._detectLoop());
+        this.rafId = requestAnimationFrame(() => this._detectLoop(sessionId));
     }
 }
