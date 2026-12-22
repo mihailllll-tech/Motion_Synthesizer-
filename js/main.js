@@ -39,7 +39,7 @@ const elements = {
     drumCountInSegment: document.getElementById("drumCountInSegment"),
     drumBarMarkers: document.getElementById("drumBarMarkers"),
     drumBeatMarkers: document.getElementById("drumBeatMarkers"),
-    drumEventMarkers: document.getElementById("drumEventMarkers"),
+    drumTrackLanes: document.getElementById("drumTrackLanes"),
     drumBarLabels: document.getElementById("drumBarLabels")
 };
 
@@ -53,6 +53,7 @@ let tapDetection = null;
 let schedulerId = null;
 let wasDrumRecording = false;
 let drumRecordingPlan = null;
+let lastAppliedBpm = Number(elements.bpm.value) || 120;
 
 function showError(message) {
     console.error("[Motion Synthesizer]", message);
@@ -71,8 +72,9 @@ function ensureAudioContext() {
     if (audioContext) return audioContext;
 
     audioContext = new AudioContextClass();
+    lastAppliedBpm = Number(elements.bpm.value) || 120;
     timingSystem = new TimingSystem(audioContext, {
-        bpm: Number(elements.bpm.value) || 120,
+        bpm: lastAppliedBpm,
         beatsPerBar: Number(elements.beatsPerBar.value) || 4
     });
     loopManager = new LoopManager(timingSystem);
@@ -146,32 +148,310 @@ function updateMicrophoneLevel({ rms, threshold, isCalibrating }) {
     }
 }
 
-function addDrumEventMarker(event) {
-    const plan = drumRecordingPlan;
+const DRUM_TRACK_NAMES = {
+    kick: "Kick",
+    snare: "Snare",
+    closed_hihat: "Closed Hi-Hat",
+    open_hihat: "Open Hi-Hat",
+    tom: "Tom",
+    clap: "Clap"
+};
 
-    if (!plan || !elements.drumEventMarkers ||
-        !Number.isFinite(event.time) ||
-        event.time < plan.recordingStart ||
-        event.time >= plan.recordingEnd) {
-        return;
+const DRUM_TRACK_COLORS = {
+    kick: "#d8c49a",
+    snare: "#c98f86",
+    closed_hihat: "#9ba6ad",
+    open_hihat: "#aaa0bd",
+    tom: "#a1ad91",
+    clap: "#c5a18a"
+};
+
+let selectedDrumEventId = null;
+const drumTrackOrder = [];
+
+function getDrumTimelinePosition(relativeTime, plan) {
+    const countInPart = 1 / (plan.bars + 1);
+    return countInPart +
+        Math.max(0, Math.min(1, relativeTime / plan.duration)) *
+        (1 - countInPart);
+}
+
+function getDrumRelativeTime(clientX, line, plan) {
+    const rect = line.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+
+    const position = Math.max(
+        0,
+        Math.min(1, (clientX - rect.left) / rect.width)
+    );
+    const countInPart = 1 / (plan.bars + 1);
+
+    if (position < countInPart) return null;
+
+    const relative = (position - countInPart) /
+        (1 - countInPart) * plan.duration;
+
+    return Math.max(0, Math.min(
+        plan.duration - 0.001,
+        Math.round(relative * 1000) / 1000
+    ));
+}
+
+function renderDrumTracks() {
+    const container = elements.drumTrackLanes;
+    if (!container) return;
+
+    container.replaceChildren();
+
+    const plan = drumRecordingPlan;
+    if (!plan || !loopManager) return;
+
+    const events = loopManager.getEvents("drums");
+
+    // Новые дорожки добавляем в начало списка, чтобы последняя выбранная
+    // ударка отображалась над уже существующими.
+    const eventsByCreation = [...events].sort((first, second) => {
+        const firstNumber = Number(first.id?.match(/^drum_(\d+)_/)?.[1] || 0);
+        const secondNumber = Number(second.id?.match(/^drum_(\d+)_/)?.[1] || 0);
+        return firstNumber - secondNumber;
+    });
+
+    for (const event of eventsByCreation) {
+        if (DRUM_TRACK_NAMES[event.instrument] &&
+            !drumTrackOrder.includes(event.instrument)) {
+            drumTrackOrder.push(event.instrument);
+        }
     }
 
-    // DrumController уже передал событие в LoopManager до вызова onTap.
-    // Поэтому точку рисуем только если событие действительно оказалось в loop.
-    const relativeTime = event.time - plan.recordingStart;
-    const savedEvents = loopManager?.getEvents("drums") ?? [];
-    const wasSaved = savedEvents.some(saved =>
-        Math.abs(saved.time - relativeTime) < 0.02 &&
-        saved.instrument === event.instrument
-    );
+    // Пустая дорожка выбранного инструмента появляется в момент начала
+    // записи. Простое переключение инструмента не создаёт лишние дорожки.
+    if (loopManager.getLoopInfo("drums").recording) {
+        const selectedInstrument =
+            normalizeDrumInstrument(elements.drumInstrument.value);
+        if (DRUM_TRACK_NAMES[selectedInstrument] &&
+            !drumTrackOrder.includes(selectedInstrument)) {
+            drumTrackOrder.unshift(selectedInstrument);
+        }
+    }
 
-    if (!wasSaved) return;
+    // Убираем из порядка дорожки, в которых больше нет событий.
+    const instrumentsWithEvents = new Set(events.map(event => event.instrument));
+    for (let index = drumTrackOrder.length - 1; index >= 0; index -= 1) {
+        if (!instrumentsWithEvents.has(drumTrackOrder[index]) &&
+            !loopManager.getLoopInfo("drums").recording) {
+            drumTrackOrder.splice(index, 1);
+        }
+    }
 
-    const marker = document.createElement("span");
-    marker.className = "loop-event-marker";
-    marker.style.left = `${(1 + relativeTime / plan.duration * plan.bars) / (plan.bars + 1) * 100}%`;
-    marker.title = event.instrument || "Удар";
-    elements.drumEventMarkers.append(marker);
+    for (const instrument of drumTrackOrder) {
+        const row = document.createElement("div");
+        row.className = "drum-track-row";
+
+        const label = document.createElement("div");
+        label.className = "drum-track-label";
+
+        const name = document.createElement("span");
+        name.className = "drum-track-name";
+        name.textContent = DRUM_TRACK_NAMES[instrument];
+
+        const clearButton = document.createElement("button");
+        clearButton.type = "button";
+        clearButton.className = "drum-track-clear";
+        clearButton.textContent = "×";
+        clearButton.title = `Очистить дорожку ${DRUM_TRACK_NAMES[instrument]}`;
+        clearButton.setAttribute(
+            "aria-label",
+            `Удалить все удары ${DRUM_TRACK_NAMES[instrument]}`
+        );
+        clearButton.addEventListener("click", event => {
+            event.preventDefault();
+            event.stopPropagation();
+
+            if (loopManager.getLoopInfo("drums").recording) return;
+
+            const trackEvents = loopManager.getEvents("drums")
+                .filter(drumEvent => drumEvent.instrument === instrument);
+            for (const drumEvent of trackEvents) {
+                if (!drumController?.removeEvent(drumEvent.id)) {
+                    const loop = loopManager.getLoop?.("drums");
+                    if (Array.isArray(loop?.events)) {
+                        const index = loop.events.findIndex(item => item.id === drumEvent.id);
+                        if (index !== -1) loop.events.splice(index, 1);
+                    }
+                }
+            }
+
+            if (selectedDrumEventId &&
+                trackEvents.some(drumEvent => drumEvent.id === selectedDrumEventId)) {
+                selectedDrumEventId = null;
+            }
+
+            const orderIndex = drumTrackOrder.indexOf(instrument);
+            if (orderIndex !== -1) drumTrackOrder.splice(orderIndex, 1);
+            renderDrumTracks();
+        });
+        label.append(name, clearButton);
+
+        const line = document.createElement("div");
+        line.className = "drum-track-line";
+        line.dataset.instrument = instrument;
+        line.style.setProperty(
+            "--count-in-width",
+            `${100 / (plan.bars + 1)}%`
+        );
+        line.title = `Дорожка ${DRUM_TRACK_NAMES[instrument]}. Нажмите, чтобы добавить удар.`;
+
+        // Отмечаем границы тактов и каждую долю внутри записанного лупа.
+        // Первая доля каждого такта выделена как сильная.
+        const guides = document.createElement("div");
+        guides.className = "drum-track-guides";
+        const countInWidth = 1 / (plan.bars + 1);
+        const totalBeats = plan.bars * plan.beatsPerBar;
+
+        for (let bar = 0; bar <= plan.bars; bar += 1) {
+            const position = countInWidth +
+                (bar / plan.bars) * (1 - countInWidth);
+            const barGuide = document.createElement("span");
+            barGuide.className = "drum-track-bar-guide";
+            barGuide.style.left = `${position * 100}%`;
+            guides.append(barGuide);
+        }
+
+        for (let beat = 0; beat < totalBeats; beat += 1) {
+            const position = countInWidth +
+                (beat / totalBeats) * (1 - countInWidth);
+            const beatGuide = document.createElement("span");
+            const isStrongBeat = beat % plan.beatsPerBar === 0;
+            beatGuide.className = isStrongBeat
+                ? "drum-track-beat-guide strong"
+                : "drum-track-beat-guide";
+            beatGuide.style.left = `${position * 100}%`;
+            beatGuide.title = isStrongBeat
+                ? `Такт ${Math.floor(beat / plan.beatsPerBar) + 1}, сильная доля`
+                : `Такт ${Math.floor(beat / plan.beatsPerBar) + 1}, доля ${beat % plan.beatsPerBar + 1}`;
+            guides.append(beatGuide);
+        }
+
+        line.append(guides);
+
+        line.addEventListener("click", event => {
+            if (event.target.closest(".drum-track-event")) return;
+
+            const info = loopManager.getLoopInfo("drums");
+            if (info.recording) return;
+
+            const relativeTime = getDrumRelativeTime(event.clientX, line, plan);
+            if (relativeTime === null) return;
+
+            const added = drumController?.addEvent({
+                instrument,
+                time: relativeTime
+            });
+
+            if (added) {
+                selectedDrumEventId = added.id;
+                renderDrumTracks();
+            }
+        });
+
+        const trackEvents = events
+            .filter(event => event.instrument === instrument)
+            .sort((first, second) => first.time - second.time);
+
+        for (const drumEvent of trackEvents) {
+            const marker = document.createElement("button");
+            marker.type = "button";
+            marker.className = "drum-track-event";
+            marker.dataset.eventId = drumEvent.id;
+            marker.style.left =
+                `${getDrumTimelinePosition(drumEvent.time, plan) * 100}%`;
+            marker.style.setProperty(
+                "--event-color",
+                DRUM_TRACK_COLORS[instrument] || "#ffd166"
+            );
+            marker.title = `${DRUM_TRACK_NAMES[instrument]} · ${drumEvent.time.toFixed(2)} с`;
+            marker.setAttribute(
+                "aria-label",
+                `${DRUM_TRACK_NAMES[instrument]}, ${drumEvent.time.toFixed(2)} секунд. Перетащите для перемещения, нажмите правой кнопкой для удаления.`
+            );
+
+            if (drumEvent.id === selectedDrumEventId) {
+                marker.classList.add("selected");
+            }
+
+            marker.addEventListener("click", event => {
+                event.stopPropagation();
+                selectedDrumEventId = drumEvent.id;
+                container.querySelectorAll(".drum-track-event.selected")
+                    .forEach(item => item.classList.remove("selected"));
+                marker.classList.add("selected");
+            });
+
+            marker.addEventListener("contextmenu", event => {
+                event.preventDefault();
+                event.stopPropagation();
+
+                if (loopManager.getLoopInfo("drums").recording) return;
+
+                if (drumController?.removeEvent(drumEvent.id)) {
+                    if (selectedDrumEventId === drumEvent.id) {
+                        selectedDrumEventId = null;
+                    }
+                    renderDrumTracks();
+                }
+            });
+
+            marker.addEventListener("pointerdown", event => {
+                if (event.button !== 0 ||
+                    loopManager.getLoopInfo("drums").recording) {
+                    return;
+                }
+
+                event.preventDefault();
+                event.stopPropagation();
+                selectedDrumEventId = drumEvent.id;
+                marker.classList.add("selected");
+                marker.setPointerCapture(event.pointerId);
+
+                const moveMarker = moveEvent => {
+                    const relativeTime = getDrumRelativeTime(
+                        moveEvent.clientX,
+                        line,
+                        plan
+                    );
+
+                    if (relativeTime === null) return;
+
+                    marker.dataset.newTime = String(relativeTime);
+                    marker.style.left =
+                        `${getDrumTimelinePosition(relativeTime, plan) * 100}%`;
+                };
+
+                const finishMove = () => {
+                    marker.removeEventListener("pointermove", moveMarker);
+                    marker.removeEventListener("pointerup", finishMove);
+                    marker.removeEventListener("pointercancel", finishMove);
+
+                    if (marker.dataset.newTime !== undefined) {
+                        drumController?.updateEventTime(
+                            drumEvent.id,
+                            Number(marker.dataset.newTime)
+                        );
+                        renderDrumTracks();
+                    }
+                };
+
+                marker.addEventListener("pointermove", moveMarker);
+                marker.addEventListener("pointerup", finishMove);
+                marker.addEventListener("pointercancel", finishMove);
+            });
+
+            line.append(marker);
+        }
+
+        row.append(label, line);
+        container.append(row);
+    }
 }
 
 function handleDetectedTap(event) {
@@ -192,7 +472,7 @@ function handleDetectedTap(event) {
     elements.lastTap.textContent = names[event.instrument] || event.instrument || "Удар";
     elements.microphoneStatus.textContent = "Удар обнаружен";
 
-    addDrumEventMarker(event);
+    renderDrumTracks();
 }
 
 async function startMicrophone() {
@@ -269,6 +549,32 @@ window.addEventListener("keydown", event => {
 
 // -------------------- ОБЩИЕ НАСТРОЙКИ --------------------
 
+function clearDrumEventsAfterBpmChange() {
+    if (!loopManager || !drumController) return;
+
+    const info = loopManager.getLoopInfo("drums");
+    if (info?.recording) {
+        // Нельзя продолжать запись по старому таймингу после смены BPM.
+        stopDrumLoop();
+    }
+
+    const events = [...loopManager.getEvents("drums")];
+    for (const drumEvent of events) {
+        drumController.removeEvent(drumEvent.id);
+    }
+
+    drumTrackOrder.length = 0;
+    selectedDrumEventId = null;
+    wasDrumRecording = false;
+
+    if (elements.drumStatus) {
+        elements.drumStatus.textContent =
+            "Темп изменён. Старые дорожки ударных очищены.";
+    }
+
+    renderDrumTracks();
+}
+
 function applyTimingSettings() {
     if (!timingSystem) return;
 
@@ -276,7 +582,11 @@ function applyTimingSettings() {
     const beatsPerBar = Number(elements.beatsPerBar.value);
 
     if (Number.isFinite(bpm) && bpm >= 40 && bpm <= 240) {
-        timingSystem.setBpm(bpm);
+        if (bpm !== lastAppliedBpm) {
+            timingSystem.setBpm(bpm);
+            lastAppliedBpm = bpm;
+            clearDrumEventsAfterBpmChange();
+        }
     }
 
     if (beatsPerBar === 3 || beatsPerBar === 4) {
@@ -290,7 +600,16 @@ elements.beatsPerBar.addEventListener("change", applyTimingSettings);
 elements.drumInstrument.addEventListener("change", () => {
     try {
         ensureAudioContext();
-        drumController.setInstrument(normalizeDrumInstrument(elements.drumInstrument.value));
+        const selectedInstrument =
+            normalizeDrumInstrument(elements.drumInstrument.value);
+        drumController.setInstrument(selectedInstrument);
+        if (loopManager?.getLoopInfo("drums")?.eventCount > 0 &&
+            DRUM_TRACK_NAMES[selectedInstrument]) {
+            const previousIndex = drumTrackOrder.indexOf(selectedInstrument);
+            if (previousIndex !== -1) drumTrackOrder.splice(previousIndex, 1);
+            drumTrackOrder.unshift(selectedInstrument);
+        }
+        renderDrumTracks();
     } catch (error) {
         showError(error.message);
     }
@@ -412,7 +731,16 @@ async function startDrumRecording() {
         await resumeAudioContext();
         applyTimingSettings();
 
-        const bars = Math.max(1, Math.min(16, Number(elements.drumBars.value) || 2));
+        let bars = Math.max(1, Math.min(16, Number(elements.drumBars.value) || 2));
+        const existingLoop = loopManager.getLoopInfo("drums");
+
+        // Все инструментальные дорожки используют длину одного Drum Loop.
+        // При добавлении нового инструмента сохраняем длину уже записанного цикла.
+        if (existingLoop.eventCount > 0) {
+            bars = existingLoop.bars;
+            elements.drumBars.value = String(bars);
+        }
+
         const beatsPerBar = Number(elements.beatsPerBar.value) || 4;
         const barDuration = timingSystem.getBarDuration();
         const beatDuration = timingSystem.getBeatDuration();
@@ -440,8 +768,8 @@ async function startDrumRecording() {
         };
 
         createDrumTimeline(bars, beatsPerBar);
-        elements.drumEventMarkers.replaceChildren();
         elements.drumLoopProgress.hidden = false;
+        renderDrumTracks();
         setDrumTimelineProgress(0);
         elements.drumProgressTitle.textContent = "Подготовка";
         elements.drumProgressDetails.textContent = "Один такт до записи";
@@ -474,6 +802,7 @@ function stopDrumLoop() {
     const updatedInfo = loopManager.getLoopInfo("drums");
     elements.drumStatus.textContent = `Запись остановлена. Событий: ${updatedInfo.eventCount}`;
     wasDrumRecording = false;
+    renderDrumTracks();
 }
 
 document.getElementById("recordDrums").addEventListener("click", startDrumRecording);
@@ -482,6 +811,20 @@ document.getElementById("playDrums").addEventListener("click", () => {
         "Воспроизведение будет подключено после реализации AudioEngine.";
 });
 document.getElementById("stopDrums").addEventListener("click", stopDrumLoop);
+
+window.addEventListener("keydown", event => {
+    if (event.key !== "Delete" && event.key !== "Backspace") return;
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(event.target?.tagName)) return;
+    if (!selectedDrumEventId || !drumController ||
+        loopManager?.getLoopInfo("drums")?.recording) {
+        return;
+    }
+
+    if (drumController.removeEvent(selectedDrumEventId)) {
+        selectedDrumEventId = null;
+        renderDrumTracks();
+    }
+});
 
 // Synth Loop пока отображается в интерфейсе, но его запись и звук
 // подключаются вместе с AudioEngine на следующем этапе проекта.
@@ -502,6 +845,7 @@ window.addEventListener("ui:drum-settings-change", event => {
     try {
         ensureAudioContext();
         drumController.setInstrument(normalizeDrumInstrument(instrument));
+        renderDrumTracks();
     } catch (error) {
         showError(error.message);
     }

@@ -52,7 +52,8 @@ export class LoopManager {
             throw new RangeError("Recording start time must be at or after the next bar");
         }
 
-        loop.events = [];
+        // Не очищаем уже записанные события: разные ударные инструменты
+        // хранятся в одном Drum Loop и отображаются отдельными дорожками.
         loop.bars = bars;
         loop.recordingStartTime = recordingStartTime;
         loop.recordingEndTime =
